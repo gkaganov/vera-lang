@@ -96,11 +96,36 @@ Reasonable short- and mid-term goals that make ordinary programs correct and com
 
 ### Object mutation
 
-- Status: not started.
+- Status: designed in [`mutation-design.md`](mutation-design.md) (decided 2026-12-10); implementation
+  not started.
 - Area: parser, AST, structured IR, lowering, flat IR, emitter.
-- Includes: `mut fn` methods, field assignment, and value/reference semantics.
-- Acceptance: mutation works through object methods and is rejected for immutable objects and
-  fields where appropriate.
+- Model: values never change; there is no `mut fn` and no mutable field in a class or record. `record`
+  is public data, `class` private state changed through its methods. `with` builds changed versions;
+  path assignment, compound assignment, and the `mut` marker (`mut account.deposit(10)`) are its short
+  forms. Every non-`None` result is used or discarded with `_ =`, and unused locals and unread values
+  are errors. Default values for parameters and header fields. Services are the only place with
+  `mut val` fields.
+- Implementation steps (design §8), each with tests, guide updates, and error coverage:
+  1. Header syntax: today's body fields move into the header, with no other change.
+  2. Records and visibility: `record`, `public`, private by default, body fields with initializers.
+  3. The discard rule, including `main` returning `None` or an `Int` exit code.
+  4. `with`.
+  5. Short forms: path assignment, compound assignment, the `mut` marker, and the one-form errors.
+  6. `match`: narrowing, trait cases as records, arms without braces, renames as `w = width`.
+  7. Named returns: the `mut` form that yields the rest, unpacking that names every field.
+  8. Unused locals and unread values.
+  9. Default values.
+- Replaces: the reserved `x = { ... }` update block, whose parser rejection gets a hint for `with`;
+  and the planned `mut fn`, which the `mut val` field error (`MutableFieldNotSupported`) and the
+  language guide still mention. Step 2 points that error to services.
+- Deferred to other designs (design §7): lambdas and `mut val`; `with` changing a type argument; how
+  a named-return record inside a union is consumed; discarding a call without effects; ignorable Java
+  results.
+- Acceptance: as listed in design §8. A method returns a changed version and the caller keeps it with
+  `mut account.deposit(10)`; nested and multi-field updates are atomic and checked once; a class's
+  fields cannot be set from outside; every hint of design §3.6 and §3.9 has a test;
+  `val roll = mut rng.next()` works and `val (top) = stack.pop()` is an error; a lost new version of
+  a parameter is an error; `fn main(): Int` sets the exit code.
 
 ### Proven facts
 
@@ -134,9 +159,8 @@ Reasonable short- and mid-term goals that make ordinary programs correct and com
 ### Open language decisions
 
 - Overloading: decide whether top-level functions and object methods support overloading, then
-  document and test the result.
-- Update blocks: `x = { ... }` is currently rejected by the parser; either implement it as part of
-  object mutation or remove the reserved syntax.
+  document and test the result. Default values ([`mutation-design.md`](mutation-design.md) §3.3) cover
+  its main use in Java.
 - Union types (`A or B`): decided that a union may join any types (`type Input = Int or String`). A
   union is a type expression, never a new type; closed traits stay the way to declare cases that
   belong together, and unions join types defined separately. Decided rules:
@@ -153,8 +177,9 @@ Reasonable short- and mid-term goals that make ordinary programs correct and com
   - A union written inline more than once gets a hint to name it with `type`.
 
   To decide: how a union is consumed (narrowing with `if value is Int`, and `match` arms on built-in
-  types such as `Int(n) ->` and `None ->`); which members are usable without narrowing; what `==`,
-  `print`, and templates do on one; whether an `if` without `else` produces `T or None` where one is
+  types such as `Int(n) ->` and `None ->`), including a named-return record as a member
+  (`(rest: Input, value: Int) or ParseError`) and what the `mut` form does on such a result; which
+  members are usable without narrowing; what `==`, `print`, and templates do on one; whether an `if` without `else` produces `T or None` where one is
   expected; and the JVM representation (an `Object` slot with `instanceof` checks; `Int` and `Bool`
   boxed, as Kotlin's `Int?` is). Until then, an `if` without `else` whose value is used must have a
   `None` branch, so adding unions later changes no existing program.
@@ -164,11 +189,27 @@ Reasonable short- and mid-term goals that make ordinary programs correct and com
   with boxed values and runtime-dispatched `==` and `print` (a boxed `Boolean` must print `True`), the
   same machinery as union types, so both are built together. Until then a built-in type passed as an
   interface is rejected with "cannot fit an interface yet"; `None` does not fit early.
+- Named multiple returns (`(quotient: Int, remainder: Int)`): decided that a function may return an
+  unnamed record of two or more named fields, built with `return (quotient = q, remainder = r)`. One
+  result is a plain type, as one argument is unnamed: a one-field record is an error with the hint
+  "write `: Int`". The caller keeps the record whole (`result.quotient`) or unpacks it by name:
+  `val (quotient, remainder) = divide(...)`. Unpacking only declares new names, puts a rename's new
+  name on the left (`val (quotient, r = remainder) = ...`), and names every field, writing an unwanted
+  one as `_ = field` ([`mutation-design.md`](mutation-design.md) §3.8). There is no positional access, a
+  record is never inferred from bare values, and `type Division = (quotient: Int, remainder: Int)`
+  names one. Go-style named result variables and bare `return` are not planned. Each record shape
+  compiles to a generated JVM class, like a Java record, with `Eq`, `Display`, and `hashCode`. A method
+  that returns a new version of its receiver and a result is called with the `mut` form:
+  `val roll = mut rng.next()`. To decide: whether records may appear outside return types
+  (parameters, fields), and whether two records with the same fields are the same type.
 - Several patterns per `match` arm: `Circle, Rect -> 1`, as in Java (`case A, B ->`) and Kotlin. Each
   listed case counts as covered; decide whether such an arm binds no fields or only fields every
   listed case shares with the same type. Until then the parser rejects it with a hint.
-- Default values: decide whether fields and function parameters may declare a default so callers can
-  omit them, or keep every field and parameter required. Until then both are rejected with a hint.
+- Default values: decided ([`mutation-design.md`](mutation-design.md) §3.3) that parameters and header
+  fields may declare a default: any expression, evaluated at each call that leaves it out, which may
+  read earlier parameters. They may stand anywhere; a single unnamed argument fills the first
+  parameter; `with` never looks at them; trait and interface methods have none for now. Implemented as
+  step 9 of object mutation; until then both are rejected with a hint.
 
 ## Long-term ideas and advanced features
 
@@ -181,8 +222,18 @@ Larger design work and features that are not required for a usable basic languag
 - A universal `Any` top type with `java.lang.Object`-like behavior. Deferred: it requires boxing
   for primitives, `instanceof`/`checkcast`, `invokeinterface`, and a heterogeneous `equals`.
   `Any` is deliberately not a root trait yet, so `Eq` and `Display` stay opt-in.
-- Effects, capabilities, services, and errors-as-values.
-- Java interop.
+- Effects, capabilities, services, and errors-as-values. Services are the only place with `mut val`
+  fields, and a stateful test fake is a service ([`mutation-design.md`](mutation-design.md) §3.10).
+  With effects, decide whether discarding a call without effects is an error.
+- Java interop. Java results need `_ =` until an import can mark a method's result as ignorable
+  (`list.add`, not `file.delete`); Java objects are kept apart from values, most naturally like
+  services.
+- Lambdas. Decide whether a lambda may use an outer `mut val`: not at all (Java's effectively final
+  rule; recommended), read only, or read and rebind (Kotlin).
+- Generics. Decide whether `with` may change a type argument (recommended: no).
+- A lenient checker used while writing code, which lets the compiler's strict rules slide (unused
+  locals, unread values) so that commenting out a line does not break the one above it. The compiler
+  stays strict.
 - `long`, `float`, `double`, and numeric conversions.
 - Custom entry-point names (only `main` gets a JVM adapter).
 
